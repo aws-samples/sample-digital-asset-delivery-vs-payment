@@ -144,7 +144,7 @@ The **Audit Trail** section on the Admin tab logs every step.
 ## License
 This library is licensed under the MIT-0 License. See the LICENSE file.
 
-Security
+## Security
 See CONTRIBUTING for more information.
 
 ## Contributors

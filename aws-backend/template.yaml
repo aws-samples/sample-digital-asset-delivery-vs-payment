@@ -1,0 +1,550 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ClearSettle AWS Backend Infrastructure - DvP Settlement Platform (Python)
+
+Parameters:
+  SepoliaRpcUrl:
+    Type: String
+    Description: Sepolia RPC URL (e.g. from Alchemy or Infura)
+  PrivateKeySecretArn:
+    Type: String
+    Description: ARN of the Secrets Manager secret holding the Ethereum private key
+  DvpSettlementAddress:
+    Type: String
+    Description: DvPSettlement contract address
+  TokenizedAssetAddress:
+    Type: String
+    Description: TokenizedAsset contract address
+  MockUSDCAddress:
+    Type: String
+    Description: MockUSDC contract address
+  ComplianceAllowlistAddress:
+    Type: String
+    Description: ComplianceAllowlist contract address
+
+Globals:
+  Function:
+    Timeout: 30
+    Runtime: python3.13
+    MemorySize: 512
+    Tags:
+      DVP: "yes"
+    Environment:
+      Variables:
+        PARTICIPANTS_TABLE: !Ref ParticipantsTable
+        TRADES_TABLE: !Ref TradesTable
+        AUDIT_LOG_TABLE: !Ref AuditLogTable
+        COMPLIANCE_CHECKS_TABLE: !Ref ComplianceChecksTable
+        LISTINGS_TABLE: !Ref ListingsTable
+        NOTIFICATION_TOPIC_ARN: !Ref NotificationTopic
+        SEPOLIA_RPC_URL: !Ref SepoliaRpcUrl
+        CONTRACT_ADDRESSES: !Sub '{"dvpSettlement":"${DvpSettlementAddress}","tokenizedAsset":"${TokenizedAssetAddress}","mockUSDC":"${MockUSDCAddress}","complianceAllowlist":"${ComplianceAllowlistAddress}"}'
+
+Resources:
+  # DynamoDB Tables
+  ParticipantsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearSettle-Participants
+      Tags:
+        - Key: DVP
+          Value: "yes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: walletAddress
+          AttributeType: S
+        - AttributeName: role
+          AttributeType: S
+      KeySchema:
+        - AttributeName: walletAddress
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: RoleIndex
+          KeySchema:
+            - AttributeName: role
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  TradesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearSettle-Trades
+      Tags:
+        - Key: DVP
+          Value: "yes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: tradeId
+          AttributeType: S
+        - AttributeName: buyer
+          AttributeType: S
+        - AttributeName: seller
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: N
+      KeySchema:
+        - AttributeName: tradeId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: BuyerIndex
+          KeySchema:
+            - AttributeName: buyer
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: SellerIndex
+          KeySchema:
+            - AttributeName: seller
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: StatusIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  AuditLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearSettle-AuditLog
+      Tags:
+        - Key: DVP
+          Value: "yes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: tradeId
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: N
+      KeySchema:
+        - AttributeName: tradeId
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+
+  ComplianceChecksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearSettle-ComplianceChecks
+      Tags:
+        - Key: DVP
+          Value: "yes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: checkId
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: N
+      KeySchema:
+        - AttributeName: checkId
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+
+  ListingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearSettle-Listings
+      Tags:
+        - Key: DVP
+          Value: "yes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: listingId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: listingId
+          KeyType: HASH
+
+  # API Gateway
+  ClearSettleApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: dev
+      Description: ClearSettle API with Cognito auth
+      Tags:
+        DVP: "yes"
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt ClearSettleUserPool.Arn
+
+  # Cognito User Pool
+  ClearSettleUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: ClearSettleUsers
+      UserPoolTags:
+        DVP: "yes"
+      Schema:
+        - Name: role
+          AttributeDataType: String
+          Mutable: true
+
+  ClearSettleUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref ClearSettleUserPool
+      ClientName: ClearSettleWebApp
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  # SNS Topic for Notifications
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: ClearSettle-Notifications
+      DisplayName: ClearSettle Trade Notifications
+      Tags:
+        - Key: DVP
+          Value: "yes"
+
+  # EventBridge Rule for Trade Status Changes
+  TradeStatusChangeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ClearSettle-TradeStatusChange
+      Description: Triggers on trade status changes
+      EventPattern:
+        source:
+          - clearsettle.trades
+        detail-type:
+          - Trade Status Changed
+      State: ENABLED
+      Targets:
+        - Arn: !Ref NotificationTopic
+          Id: NotificationTarget
+
+  # EventBridge Rule for Settlement Events
+  SettlementEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ClearSettle-SettlementEvent
+      Description: Triggers on settlement completion
+      EventPattern:
+        source:
+          - clearsettle.settlement
+        detail-type:
+          - Settlement Completed
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt AuditLogLambda.Arn
+          Id: AuditLogTarget
+
+  # Permission for EventBridge to invoke AuditLogLambda
+  AuditLogLambdaEventPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuditLogLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SettlementEventRule.Arn
+
+  # Lambda Layer for shared code and dependencies
+  SharedLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: clearsettle-shared
+      Description: Shared code and dependencies for ClearSettle
+      ContentUri: src/python/
+      CompatibleRuntimes:
+        - python3.13
+    Metadata:
+      BuildMethod: python3.13
+
+  # Lambda Functions (Python)
+  CreateTradeLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: create_trade.handler
+      Description: Creates new trade records and initiates on-chain trade
+      Layers:
+        - !Ref SharedLayer
+      Events:
+        CreateTrade:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /trades
+            Method: POST
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TradesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt NotificationTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - events:PutEvents
+              Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
+
+  GetTradesLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: get_trades.handler
+      Description: Retrieves trades with filtering by status, buyer, seller, or date
+      Layers:
+        - !Ref SharedLayer
+      Events:
+        GetTrades:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /trades
+            Method: GET
+        GetTradeById:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /trades/{tradeId}
+            Method: GET
+        UpdateTrade:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /trades/{tradeId}
+            Method: PUT
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TradesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TradesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditLogTable
+
+  ComplianceCheckLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: compliance_check.handler
+      Description: Verifies KYC/KYB status for trade participants
+      Layers:
+        - !Ref SharedLayer
+      Events:
+        ComplianceCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /compliance/check
+            Method: POST
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ParticipantsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ComplianceChecksTable
+
+  AuditLogLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: audit_log.handler
+      Description: Records audit trail for all system events
+      Layers:
+        - !Ref SharedLayer
+      Events:
+        GetAudit:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /audit
+            Method: GET
+        GetAuditByTrade:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /audit/{tradeId}
+            Method: GET
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditLogTable
+
+  ParticipantManagementLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: participant_management.handler
+      Description: Manages participant onboarding and KYC approval
+      Layers:
+        - !Ref SharedLayer
+      Environment:
+        Variables:
+          PRIVATE_KEY_SECRET_ARN: !Ref PrivateKeySecretArn
+      Events:
+        CreateParticipant:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /participants
+            Method: POST
+        GetParticipants:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /participants
+            Method: GET
+        ApproveParticipant:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /participants/{participantId}/approve
+            Method: PUT
+        DeleteParticipant:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /participants/{participantId}
+            Method: DELETE
+        UpdateParticipant:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /participants/{participantId}
+            Method: PUT
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ParticipantsTable
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref PrivateKeySecretArn
+
+  HealthCheckLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: health_check.handler
+      Description: Health check endpoint for monitoring
+      Layers:
+        - !Ref SharedLayer
+      Events:
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+
+  ListingsLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/python/handlers/
+      Handler: listings.handler
+      Description: Manages asset listings for buy/sell marketplace
+      Layers:
+        - !Ref SharedLayer
+      Environment:
+        Variables:
+          PRIVATE_KEY_SECRET_ARN: !Ref PrivateKeySecretArn
+      Events:
+        CreateListing:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /listings
+            Method: POST
+        GetListings:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /listings
+            Method: GET
+        DeleteListing:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /listings/{listingId}
+            Method: DELETE
+        BuyListing:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearSettleApi
+            Path: /listings/{listingId}/buy
+            Method: POST
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TradesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditLogTable
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref PrivateKeySecretArn
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub 'https://${ClearSettleApi}.execute-api.${AWS::Region}.amazonaws.com/dev'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+  
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref ClearSettleUserPool
+    Export:
+      Name: !Sub '${AWS::StackName}-UserPoolId'
+  
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref ClearSettleUserPoolClient
+    Export:
+      Name: !Sub '${AWS::StackName}-UserPoolClientId'
+  
+  NotificationTopicArn:
+    Description: SNS Topic ARN for notifications
+    Value: !Ref NotificationTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-NotificationTopicArn'
+  
+  ParticipantsTableName:
+    Description: DynamoDB Participants table name
+    Value: !Ref ParticipantsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-ParticipantsTable'
+  
+  TradesTableName:
+    Description: DynamoDB Trades table name
+    Value: !Ref TradesTable
+    Export:
+      Name: !Sub '${AWS::StackName}-TradesTable'
+  
+  AuditLogTableName:
+    Description: DynamoDB AuditLog table name
+    Value: !Ref AuditLogTable
+    Export:
+      Name: !Sub '${AWS::StackName}-AuditLogTable'

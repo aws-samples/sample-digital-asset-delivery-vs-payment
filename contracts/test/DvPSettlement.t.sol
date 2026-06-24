@@ -18,6 +18,8 @@ contract DvPSettlementTest is Test {
     address public seller;
     address public issuer;
 
+    bytes4 internal constant BALANCE_OF_SELECTOR = bytes4(keccak256("balanceOf(address)"));
+
     function setUp() public {
         admin = address(this);
         buyer = address(0x1);
@@ -875,6 +877,162 @@ contract DvPSettlementTest is Test {
     }
 
     /*//////////////////////////////////////////////////////////////
+                    SETTLEMENT READINESS TESTS
+    //////////////////////////////////////////////////////////////*/
+
+    function test_CanSettle_ReturnsOkForReadyTrade() public {
+        bytes32 tradeId = _createTradeId("can-settle-ok");
+        _prepareReadyTrade(tradeId);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertTrue(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.OK));
+    }
+
+    function test_CanSettle_ReturnsTradeNotFound() public {
+        bytes32 tradeId = _createTradeId("missing-trade");
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.TRADE_NOT_FOUND));
+    }
+
+    function test_CanSettle_ReturnsWrongStatus() public {
+        bytes32 tradeId = _createTradeId("wrong-status");
+        _prepareReadyTrade(tradeId);
+
+        settlement.settle(tradeId);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.WRONG_STATUS));
+    }
+
+    function test_CanSettle_ReturnsExpired() public {
+        bytes32 tradeId = _createTradeId("expired-ready");
+        _prepareReadyTrade(tradeId);
+
+        vm.warp(block.timestamp + 86401);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.EXPIRED));
+    }
+
+    function test_CanSettle_ReturnsMissingBuyerDeposit() public {
+        bytes32 tradeId = _createTradeId("missing-buyer");
+
+        settlement.createTrade(
+            tradeId,
+            buyer,
+            seller,
+            address(assetToken),
+            1000,
+            address(usdc),
+            1000 * 10**6,
+            86400
+        );
+
+        vm.prank(issuer);
+        assetToken.mint(seller, 1000);
+        vm.prank(seller);
+        assetToken.approve(address(settlement), 1000);
+        vm.prank(seller);
+        settlement.depositAssetToken(tradeId);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.MISSING_BUYER_DEPOSIT));
+    }
+
+    function test_CanSettle_ReturnsMissingSellerDeposit() public {
+        bytes32 tradeId = _createTradeId("missing-seller");
+
+        settlement.createTrade(
+            tradeId,
+            buyer,
+            seller,
+            address(assetToken),
+            1000,
+            address(usdc),
+            1000 * 10**6,
+            86400
+        );
+
+        usdc.mint(buyer, 1000 * 10**6);
+        vm.prank(buyer);
+        usdc.approve(address(settlement), 1000 * 10**6);
+        vm.prank(buyer);
+        settlement.depositStablecoin(tradeId);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.MISSING_SELLER_DEPOSIT));
+    }
+
+    function test_CanSettle_ReturnsBuyerNotAllowlisted() public {
+        bytes32 tradeId = _createTradeId("buyer-removed");
+        _prepareReadyTrade(tradeId);
+
+        allowlist.removeFromAllowlist(buyer);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.BUYER_NOT_ALLOWLISTED));
+    }
+
+    function test_CanSettle_ReturnsSellerNotAllowlisted() public {
+        bytes32 tradeId = _createTradeId("seller-removed");
+        _prepareReadyTrade(tradeId);
+
+        allowlist.removeFromAllowlist(seller);
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.SELLER_NOT_ALLOWLISTED));
+    }
+
+    function test_CanSettle_ReturnsInsufficientStablecoinEscrow() public {
+        bytes32 tradeId = _createTradeId("missing-stablecoin-escrow");
+        _prepareReadyTrade(tradeId);
+
+        vm.mockCall(
+            address(usdc),
+            abi.encodeWithSelector(BALANCE_OF_SELECTOR, address(settlement)),
+            abi.encode(uint256(0))
+        );
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.INSUFFICIENT_STABLECOIN_ESCROW));
+    }
+
+    function test_CanSettle_ReturnsInsufficientAssetEscrow() public {
+        bytes32 tradeId = _createTradeId("missing-asset-escrow");
+        _prepareReadyTrade(tradeId);
+
+        vm.mockCall(
+            address(assetToken),
+            abi.encodeWithSelector(BALANCE_OF_SELECTOR, address(settlement)),
+            abi.encode(uint256(0))
+        );
+
+        (bool ok, DvPSettlement.SettlementCheck reason) = settlement.canSettle(tradeId);
+
+        assertFalse(ok);
+        assertEq(uint256(reason), uint256(DvPSettlement.SettlementCheck.INSUFFICIENT_ASSET_ESCROW));
+    }
+
+    /*//////////////////////////////////////////////////////////////
                     SETTLEMENT EXECUTION TESTS
     //////////////////////////////////////////////////////////////*/
 
@@ -1696,5 +1854,32 @@ contract DvPSettlementTest is Test {
 
     function _createTradeId(string memory seed) internal pure returns (bytes32) {
         return keccak256(abi.encodePacked(seed));
+    }
+
+    function _prepareReadyTrade(bytes32 tradeId) internal {
+        settlement.createTrade(
+            tradeId,
+            buyer,
+            seller,
+            address(assetToken),
+            1000,
+            address(usdc),
+            1000 * 10**6,
+            86400
+        );
+
+        vm.prank(issuer);
+        assetToken.mint(seller, 1000);
+        usdc.mint(buyer, 1000 * 10**6);
+
+        vm.prank(buyer);
+        usdc.approve(address(settlement), 1000 * 10**6);
+        vm.prank(seller);
+        assetToken.approve(address(settlement), 1000);
+
+        vm.prank(buyer);
+        settlement.depositStablecoin(tradeId);
+        vm.prank(seller);
+        settlement.depositAssetToken(tradeId);
     }
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useAccount, useWriteContract } from 'wagmi';
+import { useAccount, usePublicClient, useWriteContract } from 'wagmi';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CONTRACTS, DVP_SETTLEMENT_ABI } from '../config/contracts';
 import {
@@ -263,10 +263,24 @@ function ParticipantManagement() {
 
 /* ── TradeMonitor ───────────────────────────────────────── */
 
+const SETTLEMENT_CHECK_LABELS = [
+  'Ready for settlement',
+  'Trade not found',
+  'Trade is not ready for settlement',
+  'Trade has expired',
+  'Buyer deposit is missing',
+  'Seller deposit is missing',
+  'Buyer is not allowlisted',
+  'Seller is not allowlisted',
+  'Stablecoin escrow balance is insufficient',
+  'Asset escrow balance is insufficient',
+] as const;
+
 function TradeMonitor() {
   const queryClient = useQueryClient();
   const [settling, setSettling] = useState<string | null>(null);
   const [refunding, setRefunding] = useState<string | null>(null);
+  const publicClient = usePublicClient();
   const { writeContract } = useWriteContract();
 
   const { data: trades = [] } = useQuery({
@@ -284,6 +298,23 @@ function TradeMonitor() {
   const handleSettle = async (tradeId: string) => {
     setSettling(tradeId);
     try {
+      if (!publicClient) {
+        alert('Settlement check unavailable: wallet network is not ready');
+        return;
+      }
+
+      const [canSettle, reason] = await publicClient.readContract({
+        address: CONTRACTS.dvpSettlement,
+        abi: DVP_SETTLEMENT_ABI,
+        functionName: 'canSettle',
+        args: [tradeId as `0x${string}`],
+      }) as readonly [boolean, number];
+
+      if (!canSettle) {
+        alert(`Trade cannot settle: ${SETTLEMENT_CHECK_LABELS[Number(reason)] ?? 'Unknown reason'}`);
+        return;
+      }
+
       writeContract({
         address: CONTRACTS.dvpSettlement,
         abi: DVP_SETTLEMENT_ABI,

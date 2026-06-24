@@ -22,6 +22,20 @@ contract DvPSettlement {
         EXPIRED
     }
 
+    // Settlement readiness check result
+    enum SettlementCheck {
+        OK,
+        TRADE_NOT_FOUND,
+        WRONG_STATUS,
+        EXPIRED,
+        MISSING_BUYER_DEPOSIT,
+        MISSING_SELLER_DEPOSIT,
+        BUYER_NOT_ALLOWLISTED,
+        SELLER_NOT_ALLOWLISTED,
+        INSUFFICIENT_STABLECOIN_ESCROW,
+        INSUFFICIENT_ASSET_ESCROW
+    }
+
     // Trade struct
     struct Trade {
         bytes32 tradeId;
@@ -140,6 +154,46 @@ contract DvPSettlement {
      */
     function getTrade(bytes32 tradeId) external view returns (Trade memory) {
         return trades[tradeId];
+    }
+
+    /**
+     * @notice Check whether a trade is ready to settle
+     * @param tradeId The trade ID
+     * @return ok True if the trade satisfies all settlement readiness checks
+     * @return reason Machine-readable reason when the trade is not ready
+     */
+    function canSettle(bytes32 tradeId) external view returns (bool ok, SettlementCheck reason) {
+        Trade storage trade = trades[tradeId];
+
+        if (trade.tradeId == bytes32(0)) {
+            return (false, SettlementCheck.TRADE_NOT_FOUND);
+        }
+        if (block.timestamp >= trade.expiresAt) {
+            return (false, SettlementCheck.EXPIRED);
+        }
+        if (!trade.buyerDeposited) {
+            return (false, SettlementCheck.MISSING_BUYER_DEPOSIT);
+        }
+        if (!trade.sellerDeposited) {
+            return (false, SettlementCheck.MISSING_SELLER_DEPOSIT);
+        }
+        if (trade.status != TradeStatus.READY_FOR_SETTLEMENT) {
+            return (false, SettlementCheck.WRONG_STATUS);
+        }
+        if (!allowlist.isAllowlisted(trade.buyer)) {
+            return (false, SettlementCheck.BUYER_NOT_ALLOWLISTED);
+        }
+        if (!allowlist.isAllowlisted(trade.seller)) {
+            return (false, SettlementCheck.SELLER_NOT_ALLOWLISTED);
+        }
+        if (IERC20(trade.stablecoin).balanceOf(address(this)) < trade.stablecoinAmount) {
+            return (false, SettlementCheck.INSUFFICIENT_STABLECOIN_ESCROW);
+        }
+        if (IERC20(trade.assetToken).balanceOf(address(this)) < trade.assetAmount) {
+            return (false, SettlementCheck.INSUFFICIENT_ASSET_ESCROW);
+        }
+
+        return (true, SettlementCheck.OK);
     }
 
     /**

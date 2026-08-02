@@ -1,5 +1,9 @@
 # ClearSettle — DvP Settlement Accelerator
 
+> This sample is part of the
+> [AWS Digital Asset Samples](https://aws-samples.github.io/aws-digital-asset-samples/)
+> collection.
+
 A reference implementation for **Delivery versus Payment (DvP)** settlement of tokenized securities using blockchain and AWS serverless infrastructure. Delivery versus Payment is a securities settlement mechanism where the transfer of assets occurs **if and only if** the corresponding payment occurs simultaneously and atomically. This eliminates settlement risk where one party delivers but the other fails to pay.
 Traditional DvP relies on central counterparties, custodians, and T+1/T+2 settlement cycles. This accelerator demonstrates **atomic, real-time T+0 settlement** using smart contracts.
 

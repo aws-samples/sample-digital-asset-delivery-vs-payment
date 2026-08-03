@@ -25,6 +25,7 @@ This accelerator is designed as a **POC starter kit** to showcase:
 - **Atomic Settlement** — Both asset and payment transfer in a single transaction, or neither
 - **Escrow-based Flow** — Buyer deposits USDC, seller deposits tokens, admin triggers settlement
 - **KYC/Compliance** — On-chain allowlist gates who can participate in trades
+- **Settlement Readiness Checks** — Admins can pre-check trade readiness before submitting settlement transactions
 - **Timeout & Refunds** — Expired trades automatically refundable to protect participants
 - **Audit Trail** — All trade lifecycle events logged to DynamoDB
 - **Cognito Authentication** — Secure API access
@@ -141,7 +142,7 @@ Open `http://localhost:3000` and sign in with `demo` / `DemoPass123!`.
 
 **Step 6 — Admin: settle**
 - Go to the **Admin** tab → **Trade Monitor**
-- Click **Settle Now** — a single on-chain transaction atomically transfers USDC to the seller and tokens to the buyer
+- Click **Settle Now** — the app checks settlement readiness, then a single on-chain transaction atomically transfers USDC to the seller and tokens to the buyer
 
 The **Audit Trail** section on the Admin tab logs every step.
 

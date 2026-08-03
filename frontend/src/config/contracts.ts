@@ -120,6 +120,16 @@ export const DVP_SETTLEMENT_ABI = [
     outputs: [],
   },
   {
+    name: 'canSettle',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [{ name: 'tradeId', type: 'bytes32' }],
+    outputs: [
+      { name: 'ok', type: 'bool' },
+      { name: 'reason', type: 'uint8' },
+    ],
+  },
+  {
     name: 'getTrade',
     type: 'function',
     stateMutability: 'view',
